@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-notification-popup"
+description = "Enables the dismiss_notification_popup command without any pre-configured scope."
+commands.allow = ["dismiss_notification_popup"]
+
+[[permission]]
+identifier = "deny-dismiss-notification-popup"
+description = "Denies the dismiss_notification_popup command without any pre-configured scope."
+commands.deny = ["dismiss_notification_popup"]

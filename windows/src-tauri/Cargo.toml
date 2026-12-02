@@ -1,0 +1,32 @@
+[package]
+name = "mtgit-windows-client"
+version = "1.6.9"
+description = "MTGit 机械设计协同系统 Windows 桌面工作台"
+authors = ["MTGit Team"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "rustls-tls", "system-proxy"] }
+hyper-util = { version = "0.1", features = ["client-proxy-system"] }
+sha2 = "0.11"
+flate2 = "1"
+ring = "0.17"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "rt", "time"] }
+zip = { version = "8.6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-sw-previews"
+description = "Enables the sync_sw_previews command without any pre-configured scope."
+commands.allow = ["sync_sw_previews"]
+
+[[permission]]
+identifier = "deny-sync-sw-previews"
+description = "Denies the sync_sw_previews command without any pre-configured scope."
+commands.deny = ["sync_sw_previews"]

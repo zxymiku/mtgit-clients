@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-collaborate"
+description = "Enables the collaborate command without any pre-configured scope."
+commands.allow = ["collaborate"]
+
+[[permission]]
+identifier = "deny-collaborate"
+description = "Denies the collaborate command without any pre-configured scope."
+commands.deny = ["collaborate"]

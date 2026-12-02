@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-dev-log-dir"
+description = "Enables the open_dev_log_dir command without any pre-configured scope."
+commands.allow = ["open_dev_log_dir"]
+
+[[permission]]
+identifier = "deny-open-dev-log-dir"
+description = "Denies the open_dev_log_dir command without any pre-configured scope."
+commands.deny = ["open_dev_log_dir"]

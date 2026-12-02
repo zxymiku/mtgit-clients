@@ -1,0 +1,14 @@
+**/node_modules/
+windows/src-tauri/target/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+windows-sw-worker/
+*.keystore
+*.jks
+*.apk
+*.idsig
+.DS_Store
+.idea/
+*.iml

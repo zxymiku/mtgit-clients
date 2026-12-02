@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-test-desktop-notification"
+description = "Enables the test_desktop_notification command without any pre-configured scope."
+commands.allow = ["test_desktop_notification"]
+
+[[permission]]
+identifier = "deny-test-desktop-notification"
+description = "Denies the test_desktop_notification command without any pre-configured scope."
+commands.deny = ["test_desktop_notification"]

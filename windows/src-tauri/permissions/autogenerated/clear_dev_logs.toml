@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-dev-logs"
+description = "Enables the clear_dev_logs command without any pre-configured scope."
+commands.allow = ["clear_dev_logs"]
+
+[[permission]]
+identifier = "deny-clear-dev-logs"
+description = "Denies the clear_dev_logs command without any pre-configured scope."
+commands.deny = ["clear_dev_logs"]

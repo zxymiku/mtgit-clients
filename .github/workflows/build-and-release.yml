@@ -1,0 +1,251 @@
+name: Build and Release Clients
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (Tauri NSIS)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: windows/package-lock.json
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: windows/src-tauri
+
+      - name: Install npm dependencies
+        working-directory: windows
+        run: npm ci
+
+      - name: Build Windows NSIS installer
+        working-directory: windows
+        run: npx tauri build --bundles nsis
+
+      - name: Prepare Windows release artifact
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tauriConf = Get-Content -Raw -Encoding UTF8 "windows/src-tauri/tauri.conf.json" | ConvertFrom-Json
+          $winVer = $tauriConf.version
+          if (-not $winVer) { throw "Cannot read Windows version from tauri.conf.json" }
+
+          $nsisDir = "windows/src-tauri/target/release/bundle/nsis"
+          $installer = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $installer) {
+            throw "NSIS installer (*-setup.exe) not found under $nsisDir"
+          }
+          if ($installer.Length -lt 1048576) {
+            throw "Unexpected installer size: $($installer.Length)"
+          }
+          $header = [System.IO.File]::ReadAllBytes($installer.FullName)[0..1]
+          if ($header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
+            throw "Installer is not a valid PE (MZ) executable"
+          }
+
+          New-Item -ItemType Directory -Force -Path "release-artifacts" | Out-Null
+          $targetName = "MTGit-Windows-x64-v$winVer-setup.exe"
+          Copy-Item -Path $installer.FullName -Destination "release-artifacts/$targetName" -Force
+          Get-Item "release-artifacts/$targetName" | Format-List Name, Length
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: release-artifacts/*.exe
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android (Signed Release APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode Android keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "${{ runner.temp }}/release.keystore"
+
+      - name: Build signed release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK signature and prepare artifact
+        run: |
+          set -euo pipefail
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Signed release APK not found at $APK_PATH" >&2
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_PATH"
+          fi
+
+          AND_VER=$(grep -E 'versionName\s*=' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$AND_VER" ]; then
+            echo "Failed to parse Android versionName" >&2
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+          TARGET_NAME="MTGit-Android-v${AND_VER}.apk"
+          cp "$APK_PATH" "release-artifacts/$TARGET_NAME"
+          ls -lh "release-artifacts/$TARGET_NAME"
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/release.keystore"
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: release-artifacts/*.apk
+          if-no-files-found: error
+
+  release:
+    name: Create GitHub Release
+    needs:
+      - build-windows
+      - build-android
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch tags
+        run: git fetch --tags --force
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate release notes and checksums
+        id: meta
+        run: |
+          set -euo pipefail
+          WIN_VER=$(node -e "console.log(JSON.parse(require('fs').readFileSync('windows/src-tauri/tauri.conf.json','utf8')).version)")
+          AND_VER=$(grep -E 'versionName\s*=' android/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+
+          if git tag -l "v${WIN_VER}" | grep -qx "v${WIN_VER}"; then
+            TAG="v${WIN_VER}-r${GITHUB_RUN_NUMBER}"
+          else
+            TAG="v${WIN_VER}"
+          fi
+
+          PREV_TAG=$(git tag --sort=-creatordate | grep -v "^${TAG}$" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log --no-merges --pretty=format:'- %s (`%h` · %an · %ad)' --date=short "${PREV_TAG}..HEAD")
+            if [ -z "$COMMITS" ]; then
+              COMMITS=$(git log -n 1 --pretty=format:'- %s (`%h` · %an · %ad)' --date=short HEAD)
+            fi
+          else
+            COMMITS=$(git log -n 20 --no-merges --pretty=format:'- %s (`%h` · %an · %ad)' --date=short HEAD)
+          fi
+          if [ -z "$COMMITS" ]; then
+            COMMITS="- 构建版本 ${TAG}"
+          fi
+
+          WIN_FILE=$(basename "$(ls release-artifacts/MTGit-Windows-*.exe | head -n 1)")
+          AND_FILE=$(basename "$(ls release-artifacts/MTGit-Android-*.apk | head -n 1)")
+
+          (
+            cd release-artifacts
+            sha256sum "$WIN_FILE" "$AND_FILE" > SHA256SUMS.txt
+          )
+
+          WIN_SHA=$(grep " $WIN_FILE$" release-artifacts/SHA256SUMS.txt | awk '{print $1}')
+          AND_SHA=$(grep " $AND_FILE$" release-artifacts/SHA256SUMS.txt | awk '{print $1}')
+          BASE_DL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
+
+          cat > release-notes.md <<EOF
+          ## 更新日志（自动获取 Commit 提交记录）
+
+          ${COMMITS}
+
+          ## 客户端版本与校验信息
+
+          | 平台 | 版本 | 文件名 | SHA-256 |
+          | :--- | :--- | :--- | :--- |
+          | Windows x64 | v${WIN_VER} | \`${WIN_FILE}\` | \`${WIN_SHA}\` |
+          | Android | v${AND_VER} | \`${AND_FILE}\` | \`${AND_SHA}\` |
+
+          ## 国内加速下载链接 (gh-proxy.com)
+
+          - Windows 安装包：https://gh-proxy.com/${BASE_DL}/${WIN_FILE}
+          - Android 安装包：https://gh-proxy.com/${BASE_DL}/${AND_FILE}
+          EOF
+
+          {
+            echo "tag=$TAG"
+            echo "win_ver=$WIN_VER"
+            echo "and_ver=$AND_VER"
+          } >> "$GITHUB_OUTPUT"
+
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          WIN_VER="${{ steps.meta.outputs.win_ver }}"
+          AND_VER="${{ steps.meta.outputs.and_ver }}"
+          gh release create "$TAG" release-artifacts/* \
+            --target "${{ github.sha }}" \
+            --title "MTGit 客户端 ${TAG} (Windows v${WIN_VER} / Android v${AND_VER})" \
+            --notes-file release-notes.md \
+            --latest

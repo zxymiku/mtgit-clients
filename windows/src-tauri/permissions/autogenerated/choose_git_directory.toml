@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-choose-git-directory"
+description = "Enables the choose_git_directory command without any pre-configured scope."
+commands.allow = ["choose_git_directory"]
+
+[[permission]]
+identifier = "deny-choose-git-directory"
+description = "Denies the choose_git_directory command without any pre-configured scope."
+commands.deny = ["choose_git_directory"]

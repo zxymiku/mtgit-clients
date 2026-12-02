@@ -1,0 +1,14 @@
+{
+  "name": "mtgit-windows-client",
+  "version": "1.6.9",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri",
+    "build:assets": "node build-assets.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.3.1",
+    "esbuild": "0.25.12",
+    "three": "0.174.0"
+  }
+}

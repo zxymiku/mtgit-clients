@@ -1,0 +1,31 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "git",
+  "description": "MTGit 本地桌面工作台",
+  "windows": ["git", "notify-popup"],
+  "permissions": [
+    "allow-collaborate",
+    "allow-load-cad-preview",
+    "allow-load-binary-asset",
+    "allow-download-project-file",
+    "allow-sync-sw-previews",
+    "allow-choose-git-directory",
+    "allow-choose-local-files",
+    "allow-desktop-git",
+    "allow-check-app-update",
+    "allow-apply-app-update",
+    "allow-get-pending-popup-notifications",
+    "allow-open-notification-target",
+    "allow-dismiss-notification-popup",
+    "allow-consume-notification-nav",
+    "allow-test-desktop-notification",
+    "allow-get-dev-mode-state",
+    "allow-set-dev-mode",
+    "allow-get-dev-logs",
+    "allow-clear-dev-logs",
+    "allow-export-dev-logs",
+    "allow-open-dev-log-dir",
+    "allow-append-client-dev-log",
+    "allow-run-dev-diagnostics"
+  ]
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-load-cad-preview"
+description = "Enables the load_cad_preview command without any pre-configured scope."
+commands.allow = ["load_cad_preview"]
+
+[[permission]]
+identifier = "deny-load-cad-preview"
+description = "Denies the load_cad_preview command without any pre-configured scope."
+commands.deny = ["load_cad_preview"]

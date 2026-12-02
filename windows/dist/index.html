@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MTGit 机械设计桌面工作台</title>
+  <link rel="stylesheet" href="./workspace.css">
+  <script type="module" src="./workspace.js"></script>
+</head>
+<body>
+  <div class="desktop-header">
+    <header class="topbar">
+      <div class="brand">
+        <span class="mark">⚙️</span>
+        <div>
+          <strong>MTGit 机械设计协同桌面工作台</strong>
+          <div id="server-status-bar" class="topbar-sub">正在连接协同服务…</div>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button id="check-update-btn" type="button" title="检查客户端在线增量更新（无需重下完整安装包）">🔄 检查更新</button>
+        <button id="dev-mode-btn" type="button" title="开发者模式：日志采集、SolidWorks COM 诊断与 Agent 接口文档 (Ctrl+Shift+D)">🛠️ 开发者模式</button>
+        <button id="open-repo" type="button">📂 打开本地仓库</button>
+        <button id="show-clone" type="button">⬇️ 克隆/关联本地目录</button>
+        <span id="user-role-pill" class="pill pill-muted" hidden></span>
+        <button id="account-button" type="button" class="accent">登录 / 注册</button>
+      </div>
+    </header>
+
+    <div id="update-banner" class="update-banner" hidden>
+      <div class="update-content">
+        <strong id="update-title">🚀 发现桌面端新版本</strong>
+        <div id="update-notes" class="muted"></div>
+        <div id="update-progress" class="update-progress" hidden>
+          <div class="update-progress-text">
+            <span id="update-status" role="status"></span>
+            <span id="update-bytes"></span>
+          </div>
+          <progress id="update-bar" aria-label="更新进度" aria-describedby="update-status"></progress>
+        </div>
+      </div>
+      <div class="toolbar">
+        <button id="apply-update-btn" type="button" class="accent">⚡ 立即免安装包自动升级</button>
+        <button id="dismiss-update-btn" type="button">稍后提醒</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="desktop-layout">
+    <nav class="rail" aria-label="主导航">
+      <button data-page="projects" type="button" aria-pressed="true">🏠 项目工作台</button>
+      <button data-page="git" type="button" aria-pressed="false">💻 本地图纸同步</button>
+      <button data-page="tasks" type="button" aria-pressed="false">📋 我的任务</button>
+      <button data-page="ai_public" type="button" aria-pressed="false">🤖 AI 分享广场</button>
+      <button data-page="notifications" type="button" aria-pressed="false">🔔 通知催促 <span id="unread"></span></button>
+      <button id="admin-nav" data-page="admin" type="button" aria-pressed="false" hidden>🛡️ 系统管理中心</button>
+    </nav>
+
+    <main>
+      <section id="team-page">
+        <div class="context">
+          <div>
+            <h1 id="team-title">项目工作台</h1>
+            <p id="team-subtitle" class="muted"></p>
+          </div>
+          <div class="toolbar">
+            <button id="new-project-btn" type="button" class="accent" hidden>➕ 新建项目空间</button>
+            <button id="team-refresh" type="button">🔄 刷新数据</button>
+          </div>
+        </div>
+        <div id="team-status" class="feedback" role="status" hidden></div>
+        <div id="team-content"></div>
+      </section>
+
+      <section id="git-page" hidden>
+        <section class="context">
+          <div class="repo-info">
+            <h1 id="repo-name">本地图纸同步工作区</h1>
+            <span id="repo-path" class="muted">请从「项目工作台」打开项目，或点击上方「打开本地仓库 / 克隆本地目录」</span>
+          </div>
+          <div id="repo-tools" class="toolbar" hidden>
+            <button id="folder" type="button">📁 打开所在文件夹</button>
+            <button id="refresh" type="button">🔄 检查文件改动</button>
+          </div>
+        </section>
+
+        <section class="project-invite" id="invitation" hidden>
+          <div>
+            <strong id="project-name"></strong>
+            <div id="project-url" class="muted"></div>
+          </div>
+          <div class="toolbar">
+            <button id="open-project-folder" type="button">📂 打开电脑上已有目录</button>
+            <button id="clone-project" type="button" class="accent">⬇️ 同步/克隆到本地目录</button>
+            <button id="dismiss-project" type="button">关闭</button>
+          </div>
+        </section>
+
+        <div id="notice" role="status" aria-live="polite" hidden></div>
+
+        <section id="welcome">
+          <div class="welcome-card">
+            <h2>开始本地工程图纸与模型同步</h2>
+            <p>支持 SolidWorks 零件/装配体（.SLDPRT/.SLDASM）、STEP、CAD 图纸及工程文档的大文件版本同步。</p>
+            <p>系统会自动校验文件内容指纹：刚克隆的项目文件或仅被 CAD 软件刷新的文件，绝不会被误判为待提交修改。</p>
+            <div class="toolbar welcome-btns">
+              <button id="welcome-open" type="button">📂 打开本地已关联目录</button>
+              <button id="welcome-clone" type="button" class="accent">⬇️ 从项目克隆或关联现有文件夹</button>
+            </div>
+            <label id="recent-control" hidden>
+              最近打开的本地工作目录
+              <select id="recent"><option value="">选择历史目录</option></select>
+            </label>
+          </div>
+        </section>
+
+        <section id="workspace" hidden>
+          <div class="actionbar">
+            <div class="toolbar tabbar" aria-label="本地目录视图">
+              <button id="changes-tab" type="button" aria-pressed="true">✏️ 本次修改的文件 (<span id="changes-count">0</span>)</button>
+              <button id="existing-tab" type="button" aria-pressed="false">📁 项目已有文件库 (<span id="existing-count">0</span>)</button>
+              <button id="history-tab" type="button" aria-pressed="false">🕒 版本历史记录</button>
+            </div>
+            <div class="toolbar">
+              <select id="recent-switch" aria-label="切换本地工作目录"><option value="">切换目录</option></select>
+              <span id="tracking" class="pill pill-info"></span>
+              <button id="fetch" type="button">🔍 检查云端更新</button>
+              <button id="pull" type="button">⬇️ 拉取最新图纸</button>
+              <button id="push" type="button" class="accent">⬆️ 上传已提交版本</button>
+              <button id="sync-sw-previews" type="button" hidden title="优先用本地 Git 中的已提交模型与依赖生成预览">🧊 生成总装配体预览</button>
+            </div>
+          </div>
+
+          <details id="advanced-git-drawer" class="advanced-drawer">
+            <summary>🛠️ 高级版本与分支工具（普通成员日常协作通常无需展开）</summary>
+            <div class="toolbar drawer-body">
+              <label>当前分支 <select id="branches" aria-label="切换分支"></select></label>
+              <button id="new-branch" type="button">新建分支</button>
+              <button id="track-branch" type="button">检出远程分支</button>
+              <button id="merge-branch" type="button">合并分支</button>
+              <button id="stash" type="button">临时储藏</button>
+              <button id="stage" type="button">暂存所选</button>
+              <button id="unstage" type="button">取消暂存</button>
+              <button id="stage-hunk" type="button">暂存文本块</button>
+              <button id="identity" type="button">提交署名设置</button>
+            </div>
+          </details>
+
+          <div id="working-view" class="panes">
+            <aside>
+              <div class="list-heading">
+                <label><input type="checkbox" id="select-all"> 全选待提交文件</label>
+                <span id="selected-count" class="muted">0 / 0</span>
+              </div>
+              <input id="file-filter" type="search" placeholder="按文件名搜索本地真实改动…" aria-label="筛选变更文件">
+              <ul id="files" aria-label="本地修改文件"></ul>
+              <form id="commit-form">
+                <label for="commit-task-link">关联设计任务（可选，关联后任务详情自动收录本次提交）</label>
+                <select id="commit-task-link"><option value="">不关联任务</option></select>
+                <label for="message">本次修改说明（中文描述）</label>
+                <textarea id="message" required rows="2" placeholder="例如：调整行星架安装孔距至 42mm（可不填命令术语）"></textarea>
+                <label class="inline-check" id="sw-auto-wrap"><input type="checkbox" id="sw-auto-preview" checked> <span>提交 SolidWorks 模型时自动导出预览几何</span></label>
+                <div class="toolbar">
+                  <button id="commit-and-push" type="button" class="accent">💾 保存并一键推送到云端</button>
+                  <button id="commit" type="submit">仅提交到本地</button>
+                  <button id="commit-staged" type="submit" hidden>提交暂存区</button>
+                </div>
+              </form>
+            </aside>
+            <article class="diff-pane">
+              <div class="history-heading toolbar">
+                <strong id="diff-title">改动明细对比</strong>
+                <div class="toolbar">
+                  <button id="discard-file" type="button" hidden>↩️ 放弃此文件本地修改</button>
+                </div>
+              </div>
+              <pre id="diff" tabindex="0">请选择左侧真正修改过的文件查看变动。</pre>
+            </article>
+          </div>
+
+          <div id="existing-view" class="existing-pane" hidden>
+            <div class="existing-toolbar toolbar">
+              <input id="existing-filter" type="search" placeholder="搜索项目已有未改动文件（支持零件名、扩展名、目录）…" aria-label="搜索已有文件">
+              <select id="existing-category-filter" aria-label="按类型筛选">
+                <option value="">全部分类</option>
+                <option value="三维模型">三维模型</option>
+                <option value="工程图/图纸">工程图/图纸</option>
+                <option value="文档与BOM表">文档与BOM表</option>
+                <option value="图片与视频">图片与视频</option>
+                <option value="代码与数控程序">代码与数控程序</option>
+                <option value="其他文件">其他文件</option>
+              </select>
+              <span class="muted">以下均为云端已同步且本地未做改动的现存文件，不会重复出现在待提交列表。</span>
+            </div>
+            <div id="existing-list" class="existing-list"></div>
+          </div>
+
+          <div id="history-view" class="panes" hidden>
+            <ul id="log" aria-label="历史版本列表"></ul>
+            <article class="diff-pane">
+              <div class="history-heading toolbar">
+                <strong id="history-title">版本详情</strong>
+                <button id="link-task" type="button" hidden>🔗 关联到设计任务</button>
+              </div>
+              <pre id="history-diff" tabindex="0"></pre>
+            </article>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Three.js 3D CAD Inspection + Annotation Modal -->
+  <dialog id="cad-dialog" class="dialog-xl">
+    <div class="toolbar cad-heading">
+      <h2 id="cad-title">三维模型预览</h2>
+      <div class="toolbar">
+        <button type="button" id="cad-view-front">前视</button>
+        <button type="button" id="cad-view-top">俯视</button>
+        <button type="button" id="cad-view-right">右视</button>
+        <button type="button" id="cad-fit">等轴测</button>
+        <label class="slice-ctrl">剖切 <select id="cad-slice-axis"><option value="none">关闭</option><option value="x">X轴</option><option value="y">Y轴</option><option value="z">Z轴</option></select></label>
+        <input type="range" id="cad-slice-slider" min="0" max="100" value="100" disabled>
+        <span id="cad-slice-val" class="muted">关闭</span>
+        <button type="button" id="cad-pin-mode" aria-pressed="false">📌 钉选批注</button>
+        <button type="button" data-close="cad-dialog">关闭</button>
+      </div>
+    </div>
+    <div class="cad-body-grid">
+      <div class="cad-stage">
+        <div id="cad-viewport"></div>
+        <p id="cad-status" class="muted" role="status"></p>
+      </div>
+      <aside class="cad-sidebar">
+        <h3>📌 模型表面批注与版本演化</h3>
+        <form id="cad-pin-form" class="cad-pin-form" hidden>
+          <strong id="cad-pin-target" class="muted"></strong>
+          <textarea id="cad-pin-input" rows="3" required placeholder="输入针对该零件表面的修改意见…"></textarea>
+          <button type="submit" class="accent">保存表面批注</button>
+        </form>
+        <div id="cad-annotations-list" class="ann-list"></div>
+      </aside>
+    </div>
+  </dialog>
+
+  <!-- Multi-format Document & Code Preview Modal -->
+  <dialog id="preview-dialog" class="dialog-xl">
+    <div class="toolbar cad-heading">
+      <div>
+        <h2 id="preview-title">文件在线直读</h2>
+        <span id="preview-meta" class="muted"></span>
+      </div>
+      <div class="toolbar">
+        <button type="button" id="preview-download" class="accent">📥 下载保存到本地</button>
+        <button type="button" data-close="preview-dialog">关闭</button>
+      </div>
+    </div>
+    <div id="preview-body" class="preview-body"></div>
+  </dialog>
+
+  <!-- PR-style Task Detail Modal -->
+  <dialog id="task-pr-dialog" class="dialog-xl">
+    <div class="toolbar cad-heading">
+      <div>
+        <h2 id="task-pr-title">设计任务详情</h2>
+        <span id="task-pr-meta" class="muted"></span>
+      </div>
+      <button type="button" data-close="task-pr-dialog">关闭</button>
+    </div>
+    <div id="task-pr-body" class="modal-scroll-body"></div>
+  </dialog>
+
+  <!-- AI Shared Chat Detail Modal (Level 2 Conversation Reader) -->
+  <dialog id="ai-share-dialog" class="dialog-lg">
+    <div class="toolbar cad-heading">
+      <div>
+        <h2 id="ai-share-title">AI 共享对话详情</h2>
+        <span id="ai-share-meta" class="muted"></span>
+      </div>
+      <button type="button" data-close="ai-share-dialog">关闭</button>
+    </div>
+    <div id="ai-share-body" class="modal-scroll-body"></div>
+  </dialog>
+
+  <!-- Native Account Auth Dialog (Login / Invite-Code Register / QR Login) -->
+  <dialog id="account-dialog">
+    <div class="toolbar auth-tabs">
+      <button type="button" class="auth-tab" data-auth-tab="login" aria-pressed="true">🔑 账号密码登录</button>
+      <button type="button" class="auth-tab" data-auth-tab="register" aria-pressed="false">✨ 邀请码注册</button>
+      <button type="button" class="auth-tab" data-auth-tab="qr" aria-pressed="false">📱 扫码登录</button>
+    </div>
+    <form id="login-form">
+      <label for="username">登录账号名</label>
+      <input id="username" autocomplete="username" placeholder="请输入您的登录账号名" required>
+      <label for="password">登录密码</label>
+      <input id="password" type="password" autocomplete="current-password" placeholder="请输入登录密码" required>
+      <label class="inline-check"><input type="checkbox" id="remember-me" checked> 持久保存登录状态（下次打开桌面端免重登）</label>
+      <p id="login-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="account-dialog">取消</button>
+        <button class="accent" type="submit">立即登录</button>
+      </div>
+    </form>
+    <form id="register-form" hidden>
+      <label for="reg-username">登录账号名（仅用于登录，如英文/工号）</label>
+      <input id="reg-username" required minlength="2" placeholder="例如：li_mech">
+      <label for="reg-name">真实姓名（团队协作中展示）</label>
+      <input id="reg-name" required minlength="2" placeholder="例如：李工">
+      <label for="reg-password">登录密码（至少 6 位）</label>
+      <input id="reg-password" type="password" required minlength="6" placeholder="请设置安全密码">
+      <label for="reg-invite">团队邀请码</label>
+      <input id="reg-invite" required placeholder="向管理员或组长获取邀请码（如 zxymiku）">
+      <label class="inline-check"><input type="checkbox" id="reg-remember" checked> 注册后持久保持登录状态</label>
+      <p id="register-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="account-dialog">取消</button>
+        <button class="accent" type="submit">创建账号并登录</button>
+      </div>
+    </form>
+    <div id="qr-panel" class="qr-panel" hidden>
+      <p class="muted">请使用已登录 MTGit 的手机端（或浏览器）打开下方链接授权此电脑登录：</p>
+      <div id="qr-token-box" class="qr-token-box">正在生成安全授权码…</div>
+      <div class="toolbar">
+        <button type="button" id="qr-copy-url">📋 复制授权链接</button>
+        <button type="button" id="qr-refresh">🔄 刷新二维码</button>
+      </div>
+      <p id="qr-status" class="muted" role="status"></p>
+      <div class="dialog-actions"><button type="button" data-close="account-dialog">关闭</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="password-dialog">
+    <form id="password-form">
+      <h2>修改登录密码</h2>
+      <div id="current-password-wrap">
+        <label for="current-password">当前原密码</label>
+        <input id="current-password" type="password" autocomplete="current-password">
+      </div>
+      <label for="new-password">新密码（至少 6 位）</label>
+      <input id="new-password" type="password" autocomplete="new-password" minlength="6" required>
+      <p id="password-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="password-cancel" data-close="password-dialog">取消</button>
+        <button type="submit" class="accent">保存新密码</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="create-project-dialog">
+    <form id="create-project-form">
+      <h2>➕ 新建机械研发项目空间</h2>
+      <label for="cp-name">项目名称</label>
+      <input id="cp-name" required placeholder="例如：全自动贴标机结构研发">
+      <label for="cp-desc">项目简介 / 设计目标</label>
+      <textarea id="cp-desc" rows="2" placeholder="简要说明研发周期、主要组件及协作分工…"></textarea>
+      <label for="cp-rule">每日进度检查规则</label>
+      <select id="cp-rule">
+        <option value="workday" selected>仅工作日（周一至周五，推荐）</option>
+        <option value="natural">自然日（每天包含周末）</option>
+      </select>
+      <label for="cp-cutoff">每日打卡截止时间</label>
+      <input id="cp-cutoff" type="time" value="18:00">
+      <label class="inline-check"><input type="checkbox" id="cp-visible-empty" checked> 对空账号公开可见并允许申请加入</label>
+      <p class="muted">创建后您会自动成为该项目的组长；若此前为空账号，状态将即时升级为项目组长。</p>
+      <p id="cp-error" class="form-error"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="create-project-dialog">取消</button>
+        <button type="submit" class="accent">立即创建项目</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="choice-dialog">
+    <form id="choice-form">
+      <h2 id="choice-title"></h2>
+      <pre id="choice-details" hidden></pre>
+      <select id="choice-value" aria-labelledby="choice-title" required></select>
+      <div class="dialog-actions">
+        <button type="button" data-close="choice-dialog">取消</button>
+        <button type="submit" class="accent">确定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="clone-dialog">
+    <form id="clone-form">
+      <h2>同步或关联本地目录</h2>
+      <label for="remote-url">项目协同地址</label>
+      <input id="remote-url" required placeholder="https://mtgit.zxymiku.top/api/git/1.git">
+      <label for="clone-path">本地磁盘目录</label>
+      <div class="toolbar destination">
+        <input id="clone-path" readonly placeholder="点击右侧选择电脑文件夹">
+        <button id="choose-path" type="button">选择文件夹</button>
+      </div>
+      <label class="inline-check"><input type="checkbox" id="clone-here"> 直接使用所选文件夹（不新建子目录）</label>
+      <label class="inline-check"><input type="checkbox" id="reconcile-existing"> 智能关联已有项目目录（文件夹中已存在图纸/代码时勾选，系统将自动对比哈希而不误标全部为修改）</label>
+      <label for="directory-name">子文件夹名称</label>
+      <input id="directory-name" required>
+      <div class="dialog-actions">
+        <button type="button" data-close="clone-dialog">取消</button>
+        <button id="clone" type="submit" class="accent">开始同步</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="branch-dialog">
+    <form id="branch-form">
+      <h2>新建并切换开发分支</h2>
+      <label for="branch-name">分支名称</label>
+      <input id="branch-name" required placeholder="例如：design/scheme-b">
+      <div class="dialog-actions">
+        <button type="button" data-close="branch-dialog">取消</button>
+        <button type="submit" class="accent">创建并切换</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="identity-dialog">
+    <form id="identity-form">
+      <h2>设置仓库提交署名</h2>
+      <p class="muted">已登录 MTGit 时系统会自动为您同步真实姓名，通常无需手动调整。</p>
+      <label for="author-name">显示姓名</label>
+      <input id="author-name" required>
+      <label for="author-email">系统标识邮箱</label>
+      <input id="author-email" type="email" required>
+      <div class="dialog-actions">
+        <button type="button" data-close="identity-dialog">取消</button>
+        <button type="submit" class="accent">保存署名</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="user-edit-dialog">
+    <form id="user-edit-form">
+      <h2 id="ue-title">编辑成员资料、身份与密码</h2>
+      <label for="ue-name">真实姓名（业务界面显示名称）</label>
+      <input id="ue-name" required minlength="1">
+      <label for="ue-username">修改登录账号名（不修改请留空）</label>
+      <input id="ue-username" placeholder="留空保持当前登录账号不变">
+      <label for="ue-role">系统身份级别</label>
+      <select id="ue-role">
+        <option value="empty">空账号</option>
+        <option value="member">项目成员</option>
+        <option value="leader">项目组长</option>
+        <option value="admin">系统管理员</option>
+      </select>
+      <label class="inline-check"><input type="checkbox" id="ue-active" checked> 允许此账号正常登录系统</label>
+      <label for="ue-password">重置登录密码（不重置请留空，至少 6 位）</label>
+      <input id="ue-password" type="password" autocomplete="new-password" placeholder="如需重置请输入新密码">
+      <label class="inline-check"><input type="checkbox" id="ue-force-pw" checked> 重置后首次登录要求修改密码</label>
+      <p id="ue-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" data-close="user-edit-dialog">取消</button>
+        <button type="submit" class="accent">保存更改</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="note-dialog">
+    <form id="note-dialog-form">
+      <h2 id="note-dialog-title">填写说明留言</h2>
+      <textarea id="note-dialog-input" rows="3" placeholder="请输入中文留言或申请说明…"></textarea>
+      <div class="dialog-actions">
+        <button type="button" id="note-dialog-cancel">取消</button>
+        <button type="submit" class="accent">确认提交</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Developer Mode Dialog (Local CSP Compliant, Zero Web Wrapping) -->
+  <dialog id="dev-dialog" class="dialog-xl">
+    <div class="toolbar cad-heading">
+      <div>
+        <h2>🛠️ MTGit 开发者调试台与机械 Agent 底层接口</h2>
+        <span class="muted">支持本地日志采集导出、SolidWorks COM 实测握手、Agent API Token 生成与派单接口调试</span>
+      </div>
+      <button type="button" data-close="dev-dialog">关闭</button>
+    </div>
+    <div class="toolbar auth-tabs">
+      <button type="button" data-dev-tab="logs" aria-pressed="true">📜 实时与历史日志</button>
+      <button type="button" data-dev-tab="diag" aria-pressed="false">🔍 环境与 SolidWorks 诊断</button>
+      <button type="button" data-dev-tab="agent" aria-pressed="false">🤖 机械 Agent 令牌与文档</button>
+      <button type="button" data-dev-tab="api" aria-pressed="false">🧪 底层 API 调试台</button>
+    </div>
+    <div id="dev-body" class="modal-scroll-body"></div>
+  </dialog>
+</body>
+</html>

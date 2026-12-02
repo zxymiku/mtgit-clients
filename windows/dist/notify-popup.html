@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>MTGit 协同提醒</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font: 13px/1.5 "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #ffffff;
+      color: #0f172a;
+    }
+    .popup-shell {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      border: 2px solid #2563eb;
+      border-radius: 12px;
+      padding: 12px 14px;
+      background: #ffffff;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.22);
+    }
+    .popup-shell.prio-high { border-color: #d97706; }
+    .popup-shell.prio-urgent { border-color: #dc2626; background: #fffafa; }
+    .popup-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+    }
+    .prio-high .badge { background: #fffbeb; color: #b45309; }
+    .prio-urgent .badge { background: #fef2f2; color: #b91c1c; }
+    .queue-cnt { font-size: 11px; color: #64748b; }
+    .close-btn {
+      border: 0;
+      background: transparent;
+      color: #64748b;
+      cursor: pointer;
+      font-size: 15px;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .close-btn:hover { background: #f1f5f9; color: #0f172a; }
+    .popup-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #0f172a;
+      margin-bottom: 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .popup-body {
+      flex: 1;
+      font-size: 12.5px;
+      color: #334155;
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      line-height: 1.45;
+    }
+    .popup-foot {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .time { font-size: 11px; color: #64748b; }
+    .btns { display: flex; gap: 8px; }
+    .btn {
+      border: 1px solid #cbd5e1;
+      background: #ffffff;
+      color: #0f172a;
+      padding: 5px 11px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: #f1f5f9; }
+    .btn-primary {
+      background: #2563eb;
+      border-color: #2563eb;
+      color: #ffffff;
+    }
+    .prio-urgent .btn-primary {
+      background: #dc2626;
+      border-color: #dc2626;
+    }
+    .btn-primary:hover { filter: brightness(0.95); }
+  </style>
+  <script type="module" src="./notify-popup.js"></script>
+</head>
+<body>
+  <div id="shell" class="popup-shell">
+    <div class="popup-head">
+      <div class="head-left">
+        <span id="badge" class="badge">🔔 协同提醒</span>
+        <span id="queue-count" class="queue-cnt"></span>
+      </div>
+      <button id="close-all" class="close-btn" type="button" title="全部关闭">✕</button>
+    </div>
+    <div id="notif-title" class="popup-title">正在同步提醒…</div>
+    <div id="notif-body" class="popup-body"></div>
+    <div class="popup-foot">
+      <span id="notif-time" class="time"></span>
+      <div class="btns">
+        <button id="dismiss-btn" class="btn" type="button">稍后处理</button>
+        <button id="open-btn" class="btn btn-primary" type="button">立即查看处理</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

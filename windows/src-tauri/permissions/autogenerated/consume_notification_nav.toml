@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-consume-notification-nav"
+description = "Enables the consume_notification_nav command without any pre-configured scope."
+commands.allow = ["consume_notification_nav"]
+
+[[permission]]
+identifier = "deny-consume-notification-nav"
+description = "Denies the consume_notification_nav command without any pre-configured scope."
+commands.deny = ["consume_notification_nav"]

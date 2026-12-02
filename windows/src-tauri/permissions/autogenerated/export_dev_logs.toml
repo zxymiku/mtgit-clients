@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-dev-logs"
+description = "Enables the export_dev_logs command without any pre-configured scope."
+commands.allow = ["export_dev_logs"]
+
+[[permission]]
+identifier = "deny-export-dev-logs"
+description = "Denies the export_dev_logs command without any pre-configured scope."
+commands.deny = ["export_dev_logs"]
