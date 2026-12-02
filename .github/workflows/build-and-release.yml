@@ -68,11 +68,16 @@ jobs:
           Copy-Item -Path $installer.FullName -Destination "release-artifacts/$targetName" -Force
           Get-Item "release-artifacts/$targetName" | Format-List Name, Length
 
+      - name: Prepare signed Windows OTA artifact
+        env:
+          WINDOWS_OTA_PRIVATE_KEY_BASE64: ${{ secrets.WINDOWS_OTA_PRIVATE_KEY_BASE64 }}
+        run: node windows/scripts/prepare-ci-ota.mjs
+
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: release-artifacts/*.exe
+          path: release-artifacts/*
           if-no-files-found: error
 
   build-android:
@@ -203,7 +208,7 @@ jobs:
 
           (
             cd release-artifacts
-            sha256sum "$WIN_FILE" "$AND_FILE" > SHA256SUMS.txt
+            sha256sum "$WIN_FILE" "$AND_FILE" mtgit-windows-x64-ota-* > SHA256SUMS.txt
           )
 
           WIN_SHA=$(grep " $WIN_FILE$" release-artifacts/SHA256SUMS.txt | awk '{print $1}')

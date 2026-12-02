@@ -752,6 +752,7 @@ const updateStages = {
 };
 let checkingUpdate = false;
 let applyingUpdate = false;
+let lastUpdateInfo = null;
 
 function showUpdateNotice(message, isError = false) {
   if (currentPage === 'git') {
@@ -775,16 +776,27 @@ async function checkUpdates(manual = false) {
     const info = await invoke('check_app_update');
     if (applyingUpdate) return;
     if (info?.hasUpdate) {
-      const sizeText = info.otaAvailable ? ` · 增量包 ${formatBytes(info.gzSize)}` : '';
+      lastUpdateInfo = info;
+      const sizeValue = info.otaAvailable ? info.gzSize : info.installerSize;
+      const sizeLabel = info.otaAvailable ? '增量包' : '安装包';
+      const sizeText = sizeValue > 0 ? ` · ${sizeLabel} ${formatBytes(sizeValue)}` : '';
       $('update-title').textContent = `🚀 发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}${sizeText}）`;
-      $('update-notes').textContent = info.otaAvailable
-        ? info.notesZh || '安装更新后会自动重启客户端。'
-        : '该版本的签名增量包暂不可用。请稍后重试，或从下载中心获取 Windows 安装包。';
+      $('update-notes').textContent = info.notesZh || (
+        info.otaAvailable
+          ? '安装更新后会自动重启客户端。'
+          : '该版本的签名增量包暂未就绪，可点击右侧按钮直接下载最新安装包。'
+      );
       $('apply-update-btn').hidden = !info.otaAvailable;
       $('apply-update-btn').textContent = updateButtonLabel;
+      const dlBtn = $('open-update-download-btn');
+      const hasDownloadTarget = Boolean(info.installerUrl || info.downloadsUrl);
+      dlBtn.hidden = !hasDownloadTarget;
+      dlBtn.classList.toggle('accent', !info.otaAvailable);
+      dlBtn.textContent = !info.otaAvailable && info.installerUrl ? '⬇️ 下载新版安装包' : '🌐 前往下载页';
       $('update-progress').hidden = true;
       $('update-banner').hidden = false;
     } else {
+      lastUpdateInfo = null;
       $('update-banner').hidden = true;
       if (manual) showUpdateNotice(`✅ 当前 Windows 工作台 v${info.currentVersion} 已是最新版本。`);
     }
@@ -820,13 +832,25 @@ function showUpdateProgress({ stage, received, total, bytesPerSecond }) {
 
 $('check-update-btn').onclick = () => void checkUpdates(true);
 $('dismiss-update-btn').onclick = () => { $('update-banner').hidden = true; };
+$('open-update-download-btn').onclick = async () => {
+  const targetUrl = !lastUpdateInfo?.otaAvailable
+    ? (lastUpdateInfo?.installerUrl || lastUpdateInfo?.downloadsUrl)
+    : (lastUpdateInfo?.downloadsUrl || lastUpdateInfo?.installerUrl);
+  if (!targetUrl) return;
+  try {
+    await call('open_external_url', { url: targetUrl });
+  } catch (error) {
+    showUpdateNotice(errText(error), true);
+  }
+};
 $('apply-update-btn').onclick = async () => {
   if (applyingUpdate) return;
   applyingUpdate = true;
   const apply = $('apply-update-btn');
   const check = $('check-update-btn');
   const dismiss = $('dismiss-update-btn');
-  apply.disabled = check.disabled = dismiss.disabled = true;
+  const openDl = $('open-update-download-btn');
+  apply.disabled = check.disabled = dismiss.disabled = openDl.disabled = true;
   apply.textContent = '更新中…';
   showUpdateProgress({ stage: 'checking' });
   let restarting = false;
@@ -855,7 +879,7 @@ $('apply-update-btn').onclick = async () => {
     receivingProgress = false;
     if (!restarting) {
       applyingUpdate = false;
-      apply.disabled = dismiss.disabled = false;
+      apply.disabled = dismiss.disabled = openDl.disabled = false;
       check.disabled = checkingUpdate;
     }
   }

@@ -495,8 +495,13 @@ async fn check_network(client: &reqwest::Client, origin: &str, probe_download: b
     let mut download_report = Value::Null;
     if probe_download {
         if let Some((path, size, total)) = manifest.as_ref().and_then(crate::updater::signed_update_sample) {
+            let probe_url = if path.starts_with("https://") || path.starts_with("http://") {
+                path.to_owned()
+            } else {
+                format!("{origin}{path}")
+            };
             let (report, _) = measure_response(
-                client.get(format!("{origin}{path}")).header(reqwest::header::RANGE, format!("bytes=0-{}", size - 1)),
+                client.get(probe_url).header(reqwest::header::RANGE, format!("bytes=0-{}", size - 1)),
                 206,
                 size,
                 Some(total),

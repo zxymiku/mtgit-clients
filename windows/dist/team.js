@@ -38,7 +38,18 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
   let adminModule;
   let notificationRefresh;
   let renderedKey;
+  let creatingProject = false;
+  let createProjectRequestId = '';
   const activeDownloads = new Set();
+
+  function openCreateProjectDialog() {
+    if (creatingProject) return;
+    $('cp-error').textContent = '';
+    createProjectRequestId = typeof crypto?.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `desk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    $('create-project-dialog').showModal();
+  }
 
   async function saveToDisk(urlPath, suggestedName, showStatus = feedback) {
     if (activeDownloads.has(urlPath)) return;
@@ -683,7 +694,7 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
         el(
           'div',
           'banner-box',
-          el('div', 'toolbar', el('strong', { text: '👋 您当前为空账号状态，可选择以下方式开始协作：' }), btn('➕ 创建我自己的新项目（自动成为组长）', () => $('create-project-dialog').showModal(), 'btn-sm accent')),
+          el('div', 'toolbar', el('strong', { text: '👋 您当前为空账号状态，可选择以下方式开始协作：' }), btn('➕ 创建我自己的新项目（自动成为组长）', openCreateProjectDialog, 'btn-sm accent')),
           el('p', { className: 'muted', text: '也可在下方「开放申请的进行中项目」点击“申请加入”，或只读查阅已归档的历史项目。' }),
         ),
       );
@@ -736,7 +747,7 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
           'team-card',
           el('h2', { text: '暂无项目空间' }),
           el('p', { className: 'muted', text: '点击下方按钮创建您的首个机械设计协同项目，系统会自动创建底层托管仓库并为您开通组长权限。' }),
-          btn('➕ 立即新建项目空间', () => $('create-project-dialog').showModal(), 'accent'),
+          btn('➕ 立即新建项目空间', openCreateProjectDialog, 'accent'),
         ),
       );
       wrap.append(layout);
@@ -1743,14 +1754,24 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
     }
   };
 
-  $('new-project-btn').onclick = () => {
-    $('cp-error').textContent = '';
-    $('create-project-dialog').showModal();
-  };
+  $('new-project-btn').onclick = openCreateProjectDialog;
   $('create-project-form').onsubmit = async (event) => {
     event.preventDefault();
-    const submit = event.currentTarget.querySelector('[type=submit]');
+    if (creatingProject) return;
+    const form = event.currentTarget;
+    const submit = form.querySelector('[type=submit]');
+    const cancelBtn = form.querySelector('[data-close="create-project-dialog"]');
+    const origLabel = submit.textContent;
+    if (!createProjectRequestId) {
+      createProjectRequestId = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `desk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+    creatingProject = true;
     submit.disabled = true;
+    submit.textContent = '正在创建项目…';
+    if (cancelBtn) cancelBtn.disabled = true;
+    $('cp-error').textContent = '';
     try {
       const res = await act('create_project', {
         name: $('cp-name').value.trim(),
@@ -1758,11 +1779,13 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
         progress_rule_mode: $('cp-rule').value,
         progress_cutoff_time: $('cp-cutoff').value,
         visible_to_empty: $('cp-visible-empty').checked,
+        client_request_id: createProjectRequestId,
       });
       if (res.updatedRole && user) {
         user.role = res.updatedRole;
         setAccount(user);
       }
+      createProjectRequestId = '';
       projectId = res.projectId;
       view = 'tasks';
       $('create-project-dialog').close();
@@ -1773,7 +1796,10 @@ export function connectTeam({ openProjectGit, selectPage, choice, onSessionReady
     } catch (error) {
       $('cp-error').textContent = errText(error);
     } finally {
+      creatingProject = false;
       submit.disabled = false;
+      submit.textContent = origLabel;
+      if (cancelBtn) cancelBtn.disabled = false;
     }
   };
 

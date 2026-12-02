@@ -212,6 +212,9 @@ pub enum Request {
     UnbindRepo {
         project_id: u64,
     },
+    OpenExternalUrl {
+        url: String,
+    },
     Projects,
     SetAutoSwPreview {
         enabled: bool,
@@ -226,6 +229,8 @@ pub enum Request {
         progress_rule_mode: Option<String>,
         progress_cutoff_time: Option<String>,
         visible_to_empty: Option<bool>,
+        #[serde(default)]
+        client_request_id: Option<String>,
     },
     MyInvitations,
     RespondInvitation {
@@ -1334,6 +1339,27 @@ pub async fn collaborate(
             state.save_disk();
             Ok(json!({ "ok": true }))
         }
+        Request::OpenExternalUrl { url } => {
+            let trimmed = url.trim();
+            if !crate::updater::is_allowed_external_download_url(trimmed) {
+                return Err("不允许打开未授权的外部下载链接。".to_string().into());
+            }
+            #[cfg(target_os = "windows")]
+            {
+                std::process::Command::new("rundll32.exe")
+                    .args(["url.dll,FileProtocolHandler", trimmed])
+                    .spawn()
+                    .map_err(|e| format!("无法打开默认浏览器：{e}"))?;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                std::process::Command::new("xdg-open")
+                    .arg(trimmed)
+                    .spawn()
+                    .map_err(|e| format!("无法打开默认浏览器：{e}"))?;
+            }
+            Ok(json!({ "ok": true }))
+        }
         Request::GitProject { id, name } => {
             let (_, writable) = authorize(&client.0, &state, id).await?;
             let bound_path = state
@@ -1435,6 +1461,7 @@ pub async fn collaborate(
                     progress_rule_mode,
                     progress_cutoff_time,
                     visible_to_empty,
+                    client_request_id,
                 } => {
                     sync_role_after = true;
                     (
@@ -1447,6 +1474,7 @@ pub async fn collaborate(
                             "progress_rule_mode": progress_rule_mode,
                             "progress_cutoff_time": progress_cutoff_time,
                             "visible_to_empty": visible_to_empty,
+                            "clientRequestId": client_request_id,
                         })),
                     )
                 }
@@ -2010,6 +2038,7 @@ pub async fn collaborate(
                 | Request::Logout
                 | Request::BindRepo { .. }
                 | Request::UnbindRepo { .. }
+                | Request::OpenExternalUrl { .. }
                 | Request::GitProject { .. }
                 | Request::UploadProgressMedia { .. } => unreachable!(),
             };

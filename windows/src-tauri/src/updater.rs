@@ -23,9 +23,9 @@ use tauri::{ipc::Channel, AppHandle, State, WebviewWindow};
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_GZ_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EXE_BYTES: usize = 128 * 1024 * 1024;
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
-const DOWNLOAD_HEADERS_TIMEOUT: Duration = Duration::from_secs(8);
-const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(12);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const DOWNLOAD_HEADERS_TIMEOUT: Duration = Duration::from_secs(20);
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
 const DOWNLOAD_ATTEMPTS: usize = 6;
 const OTA_PUBLIC_KEY: &str = include_str!("ota_public_key.hex");
 const MANIFEST_REUSE_AGE: Duration = Duration::from_secs(45);
@@ -111,10 +111,117 @@ fn hex_bytes(value: &str, length: usize) -> Option<Vec<u8>> {
 
 struct SignedOta<'a> {
     url: &'a str,
+    fallback_url: Option<&'a str>,
     gz_size: usize,
     gz_sha: &'a str,
     exe_size: usize,
     exe_sha: &'a str,
+}
+
+fn is_safe_url_str(url: &str) -> bool {
+    !url.is_empty()
+        && url.len() <= 512
+        && !url.contains("..")
+        && !url.chars().any(char::is_whitespace)
+}
+
+fn expected_ota_filename(version: &str) -> String {
+    format!("mtgit-windows-x64-ota-v{version}.exe.gz")
+}
+
+fn is_allowed_ota_url(url: &str, version: &str) -> bool {
+    if !is_safe_url_str(url) {
+        return false;
+    }
+    let file = expected_ota_filename(version);
+    if url == format!("/api/client-releases/download/{file}") {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let path = parsed.path();
+    if host.eq_ignore_ascii_case("gh-proxy.com") {
+        path.starts_with("/https://github.com/zxymiku/mtgit-clients/releases/download/")
+            && path.ends_with(&format!("/{file}"))
+    } else if host.eq_ignore_ascii_case("github.com") {
+        path.starts_with("/zxymiku/mtgit-clients/releases/download/")
+            && path.ends_with(&format!("/{file}"))
+    } else {
+        false
+    }
+}
+
+pub(crate) fn is_allowed_external_download_url(url: &str) -> bool {
+    if !is_safe_url_str(url) {
+        return false;
+    }
+    if url == format!("{}/downloads", server_origin()) {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || parsed.fragment().is_some()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let path = parsed.path();
+    if host.eq_ignore_ascii_case("gh-proxy.com") {
+        path.starts_with("/https://github.com/zxymiku/mtgit-clients/releases/download/")
+    } else if host.eq_ignore_ascii_case("github.com") {
+        path.starts_with("/zxymiku/mtgit-clients/releases/")
+    } else {
+        false
+    }
+}
+
+fn is_allowed_redirect_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "gh-proxy.com" | "github.com" | "mtgit.zxymiku.top"
+    ) || host.ends_with(".githubusercontent.com")
+}
+
+fn external_download_client(negotiated: bool) -> Result<reqwest::Client, ApiError> {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("更新下载重定向次数过多。");
+        }
+        let next = attempt.url();
+        if next.scheme() == "https" && next.host_str().is_some_and(is_allowed_redirect_host) {
+            attempt.follow()
+        } else {
+            attempt.error("更新下载重定向到了未授权的地址。")
+        }
+    });
+    let builder = if negotiated {
+        Client::negotiated_builder()
+    } else {
+        Client::builder()
+    };
+    builder
+        .redirect(policy)
+        .build()
+        .map_err(|_| "无法创建外部更新下载连接。".to_string().into())
 }
 
 fn verified_ota<'a>(win: &'a Value, public_key: &[u8]) -> Option<SignedOta<'a>> {
@@ -132,7 +239,7 @@ fn verified_ota<'a>(win: &'a Value, public_key: &[u8]) -> Option<SignedOta<'a>> 
         return None;
     }
     let url = win["otaUrl"].as_str()?;
-    if url != format!("/api/client-releases/download/mtgit-windows-x64-ota-v{version}.exe.gz") {
+    if !is_allowed_ota_url(url, version) {
         return None;
     }
     let gz_size = usize::try_from(win["gzSize"].as_u64()?).ok()?;
@@ -145,14 +252,23 @@ fn verified_ota<'a>(win: &'a Value, public_key: &[u8]) -> Option<SignedOta<'a>> 
     hex_bytes(gz_sha, 32)?;
     hex_bytes(exe_sha, 32)?;
     let signature = hex_bytes(win["signature"].as_str()?, 64)?;
-    let signed = format!(
-        "MTGit Windows OTA v1\n{version}\n{url}\n{gz_size}\n{gz_sha}\n{exe_size}\n{exe_sha}\n"
-    );
+    let sig_version = win["signatureVersion"].as_u64().unwrap_or(1);
+    let signed = match sig_version {
+        2 => format!("MTGit Windows OTA v2\n{version}\n{gz_size}\n{gz_sha}\n{exe_size}\n{exe_sha}\n"),
+        1 => format!(
+            "MTGit Windows OTA v1\n{version}\n{url}\n{gz_size}\n{gz_sha}\n{exe_size}\n{exe_sha}\n"
+        ),
+        _ => return None,
+    };
     UnparsedPublicKey::new(&ED25519, public_key)
         .verify(signed.as_bytes(), &signature)
         .ok()?;
+    let fallback_url = win["otaFallbackUrl"]
+        .as_str()
+        .filter(|fb| *fb != url && is_allowed_ota_url(fb, version));
     Some(SignedOta {
         url,
+        fallback_url,
         gz_size,
         gz_sha,
         exe_size,
@@ -315,7 +431,9 @@ fn install_update(
 
 async fn fetch_manifest(client: &reqwest::Client) -> Result<Value, ApiError> {
     let path = "/api/client-updates/manifest";
-    let request = client.get(format!("{}{path}", server_origin()));
+    let request = client
+        .get(format!("{}{path}", server_origin()))
+        .header(reqwest::header::CACHE_CONTROL, "no-cache");
     request_json(client, request, &format!("GET {path}"))
         .await
         .map_err(|error| ApiError {
@@ -352,6 +470,10 @@ pub async fn check_app_update(
     if let Ok(mut checked) = CHECKED_MANIFEST.lock() {
         *checked = (ota_available && has_update).then(|| (Instant::now(), manifest.clone()));
     }
+    let installer_url = win["installerUrl"]
+        .as_str()
+        .filter(|u| is_allowed_external_download_url(u))
+        .unwrap_or("");
 
     Ok(json!({
         "ok": true,
@@ -361,6 +483,9 @@ pub async fn check_app_update(
         "otaAvailable": ota_available,
         "gzSize": win["gzSize"].as_u64().unwrap_or(0),
         "exeSize": win["exeSize"].as_u64().unwrap_or(0),
+        "installerUrl": installer_url,
+        "installerSize": win["installerSize"].as_u64().unwrap_or(0),
+        "downloadsUrl": format!("{}/downloads", server_origin()),
         "notesZh": win["notesZh"].as_str().unwrap_or(""),
         "publishedAt": win["publishedAt"].as_str().unwrap_or(""),
     }))
@@ -403,56 +528,115 @@ pub async fn apply_app_update(
     let key = hex_bytes(OTA_PUBLIC_KEY.trim(), 32).ok_or("应用内置的更新公钥无效。".to_string())?;
     let update =
         verified_ota(win, &key).ok_or("更新清单缺少有效的发布签名或校验信息。".to_string())?;
-    let full_url = format!("{}{}", server_origin(), update.url);
-    let resource = DownloadFile {
-        url: reqwest::Url::parse(&full_url).map_err(|_| "增量更新地址无效。".to_string())?,
-        size: update.gz_size as u64,
-        etag: format!("\"{}\"", update.gz_sha.to_ascii_lowercase()),
-        commit: None,
-    };
-    let mut download = match UPDATE_DOWNLOAD.lock().ok().and_then(|mut saved| saved.take())
-        .filter(|download| download.matches(&resource))
-    {
-        Some(download) => download,
-        None => RangeDownload::new(&resource, &std::env::temp_dir())?,
-    };
-    let already_received = download.received() as usize;
-    if already_received > 0 {
-        let _ = on_progress.send(UpdateProgress::Resuming { received: already_received, total: update.gz_size });
-    }
-    let started = Instant::now();
-    let channel = on_progress.clone();
-    let report: Progress = std::sync::Arc::new(move |received, total, _| {
-        let elapsed = started.elapsed().as_secs_f64().max(0.01);
-        let _ = channel.send(UpdateProgress::Downloading {
-            received: received as usize,
-            total: total as usize,
-            bytes_per_second: (received.saturating_sub(already_received as u64) as f64 / elapsed) as u64,
+    let gz_bytes = if update.url.starts_with('/') {
+        let full_url = format!("{}{}", server_origin(), update.url);
+        let pinned_etag = format!("\"{}\"", update.gz_sha.to_ascii_lowercase());
+        let resource = DownloadFile {
+            url: reqwest::Url::parse(&full_url).map_err(|_| "增量更新地址无效。".to_string())?,
+            size: update.gz_size as u64,
+            etag: pinned_etag.clone(),
+            commit: None,
+        };
+        let mut download = match UPDATE_DOWNLOAD
+            .lock()
+            .ok()
+            .and_then(|mut saved| saved.take())
+            .filter(|download| download.matches(&resource))
+        {
+            Some(download) => download,
+            None => RangeDownload::new(&resource, &std::env::temp_dir())?,
+        };
+        let already_received = download.received() as usize;
+        if already_received > 0 {
+            let _ = on_progress.send(UpdateProgress::Resuming {
+                received: already_received,
+                total: update.gz_size,
+            });
+        }
+        let started = Instant::now();
+        let channel = on_progress.clone();
+        let report: Progress = std::sync::Arc::new(move |received, total, _| {
+            let elapsed = started.elapsed().as_secs_f64().max(0.01);
+            let _ = channel.send(UpdateProgress::Downloading {
+                received: received as usize,
+                total: total as usize,
+                bytes_per_second: (received.saturating_sub(already_received as u64) as f64
+                    / elapsed) as u64,
+            });
         });
-    });
-    let gz_bytes = match download.resume(None, report).await {
-        Ok(()) => {
-            let temporary = download.into_file();
-            tokio::fs::read(temporary.path()).await.map_err(|e| format!("读取更新临时文件失败：{e}"))?
+        match download.resume(None, report).await {
+            Ok(()) => {
+                let temporary = download.into_file();
+                tokio::fs::read(temporary.path())
+                    .await
+                    .map_err(|e| format!("读取更新临时文件失败：{e}"))?
+            }
+            Err(TransferError::RangeUnavailable) => {
+                drop(download);
+                let preferred = Client::negotiated_builder()
+                    .build()
+                    .map_err(|_| "无法创建更新下载连接。".to_string())?;
+                let fallback = Client::builder()
+                    .build()
+                    .map_err(|_| "无法创建更新下载备用连接。".to_string())?;
+                download_update(
+                    &preferred,
+                    &fallback,
+                    &full_url,
+                    update.gz_size,
+                    Some(&pinned_etag),
+                    &on_progress,
+                )
+                .await?
+            }
+            Err(TransferError::Interrupted(mut error)) => {
+                if download.received() > 0 {
+                    if let Ok(mut saved) = UPDATE_DOWNLOAD.lock() {
+                        *saved = Some(download);
+                        error.message.push_str(" 点击「重试更新」可继续下载。");
+                    }
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error.into()),
         }
-        Err(TransferError::RangeUnavailable) => {
-            drop(download);
-            let preferred = Client::negotiated_builder().build()
-                .map_err(|_| "无法创建更新下载连接。".to_string())?;
-            let fallback = Client::builder().build()
-                .map_err(|_| "无法创建更新下载备用连接。".to_string())?;
-            download_update(&preferred, &fallback, &full_url, update.gz_size, update.gz_sha, &on_progress).await?
-        }
-        Err(TransferError::Interrupted(mut error)) => {
-            if download.received() > 0 {
-                if let Ok(mut saved) = UPDATE_DOWNLOAD.lock() {
-                    *saved = Some(download);
-                    error.message.push_str(" 点击「重试更新」可继续下载。");
+    } else {
+        let preferred = external_download_client(true)?;
+        let fallback = external_download_client(false)?;
+        match download_update(
+            &preferred,
+            &fallback,
+            update.url,
+            update.gz_size,
+            None,
+            &on_progress,
+        )
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(primary_err) => {
+                if let Some(fallback_url) = update.fallback_url {
+                    crate::devlog::log_event(
+                        "WARN",
+                        "updater",
+                        "主下载通道失败，切换直连发布源重试",
+                        &primary_err.message,
+                        None,
+                    );
+                    download_update(
+                        &preferred,
+                        &fallback,
+                        fallback_url,
+                        update.gz_size,
+                        None,
+                        &on_progress,
+                    )
+                    .await?
+                } else {
+                    return Err(primary_err);
                 }
             }
-            return Err(error);
         }
-        Err(error) => return Err(error.into()),
     };
     let gz_sha = update.gz_sha.to_owned();
     let exe_size = update.exe_size;
@@ -511,17 +695,17 @@ async fn download_update(
     negotiated: &reqwest::Client,
     url: &str,
     total: usize,
-    gz_sha: &str,
+    pinned_etag: Option<&str>,
     progress: &Channel<UpdateProgress>,
 ) -> Result<Vec<u8>, ApiError> {
-    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, IF_RANGE, RANGE};
+    use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
     use reqwest::StatusCode;
 
     let mut gz_bytes = Vec::with_capacity(total);
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
     let target = reqwest::Url::parse(url).map_err(|_| "增量更新地址无效。".to_string())?;
     let mut direct_proxy = None;
-    let etag = format!("\"{}\"", gz_sha.to_ascii_lowercase());
+    let mut resume_etag: Option<String> = pinned_etag.map(str::to_owned);
     let mut last_error = ApiError::from("下载的更新包不完整，请重新尝试下载。".to_string());
     let _ = progress.send(UpdateProgress::Downloading {
         received: 0,
@@ -552,9 +736,10 @@ async fn download_update(
             .header(ACCEPT_ENCODING, "identity")
             .timeout(remaining);
         if offset > 0 {
-            request = request
-                .header(RANGE, format!("bytes={offset}-"))
-                .header(IF_RANGE, &etag);
+            request = request.header(RANGE, format!("bytes={offset}-"));
+            if let Some(etag) = resume_etag.as_deref() {
+                request = request.header(IF_RANGE, etag);
+            }
         }
         let headers_started = Instant::now();
         let mut response = match tokio::time::timeout(DOWNLOAD_HEADERS_TIMEOUT, request.send()).await {
@@ -598,7 +783,17 @@ async fn download_update(
             return Err("增量更新包的传输编码无效。".to_string().into());
         }
         match status {
-            StatusCode::OK => gz_bytes.clear(),
+            StatusCode::OK => {
+                gz_bytes.clear();
+                if pinned_etag.is_none() {
+                    resume_etag = response
+                        .headers()
+                        .get(ETAG)
+                        .and_then(|value| value.to_str().ok())
+                        .map(|value| value.trim().to_owned())
+                        .filter(|value| !value.is_empty());
+                }
+            }
             StatusCode::PARTIAL_CONTENT if offset > 0 => {
                 let expected_range = format!("bytes {offset}-{}/{total}", total - 1);
                 if response
@@ -742,12 +937,13 @@ mod tests {
         });
 
         let client = Client::builder().no_proxy().build().unwrap();
+        let pinned = format!("\"{}\"", sha256_hex(b"abcdef"));
         let result = tauri::async_runtime::block_on(download_update(
             &client,
             &client,
             &url,
             6,
-            &sha256_hex(b"abcdef"),
+            Some(&pinned),
             &progress,
         ));
         server.join().unwrap();
@@ -800,8 +996,9 @@ mod tests {
                     .unwrap();
                 Ok(())
             });
+            let pinned = format!("\"{sha}\"");
             let result = tauri::async_runtime::block_on(download_update(
-                &client, &client, &url, 6, &sha, &progress,
+                &client, &client, &url, 6, Some(&pinned), &progress,
             ));
             server.join().unwrap();
             assert!(events
@@ -813,6 +1010,38 @@ mod tests {
                 assert!(result.err().unwrap().message.contains("续传位置无效"));
             }
         }
+    }
+
+    #[test]
+    fn download_captures_dynamic_etag_when_unpinned() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/update", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            assert!(!request_headers(&mut first).contains("\r\nrange:"));
+            first
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nETag: \"cdn-tag-1\"\r\n\r\nabc")
+                .unwrap();
+            let (mut second, _) = listener.accept().unwrap();
+            let headers = request_headers(&mut second).to_ascii_lowercase();
+            assert!(headers.contains("\r\nrange: bytes=3-\r\n"));
+            assert!(headers.contains("\r\nif-range: \"cdn-tag-1\"\r\n"));
+            second
+                .write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\ndef")
+                .unwrap();
+            drop(first);
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .read_timeout(Duration::from_millis(250))
+            .build()
+            .unwrap();
+        let progress = Channel::new(|_| Ok(()));
+        let result = tauri::async_runtime::block_on(download_update(
+            &client, &client, &url, 6, None, &progress,
+        ));
+        server.join().unwrap();
+        assert_eq!(result.ok().unwrap(), b"abcdef");
     }
 
     #[test]
@@ -832,6 +1061,45 @@ mod tests {
             "gzSize":2048, "exeSize":4096, "gzSha256":sha, "exeSha256":sha, "signature":signature});
         assert!(verified_ota(&manifest, pair.public_key().as_ref()).is_some());
         manifest["exeSize"] = json!(4097);
+        assert!(verified_ota(&manifest, pair.public_key().as_ref()).is_none());
+    }
+
+    #[test]
+    fn accepts_signed_v2_gh_proxy_ota_and_rejects_untrusted_hosts() {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[41; 32]).unwrap();
+        let sha = "cd".repeat(32);
+        let payload = format!("MTGit Windows OTA v2\n1.6.11\n2048\n{sha}\n4096\n{sha}\n");
+        let sig: String = pair
+            .sign(payload.as_bytes())
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let proxy_url = "https://gh-proxy.com/https://github.com/zxymiku/mtgit-clients/releases/download/v1.6.11/mtgit-windows-x64-ota-v1.6.11.exe.gz";
+        let github_url = "https://github.com/zxymiku/mtgit-clients/releases/download/v1.6.11/mtgit-windows-x64-ota-v1.6.11.exe.gz";
+        let mut manifest = json!({
+            "otaAvailable": true,
+            "version": "1.6.11",
+            "signatureVersion": 2,
+            "otaUrl": proxy_url,
+            "otaFallbackUrl": github_url,
+            "gzSize": 2048,
+            "exeSize": 4096,
+            "gzSha256": sha,
+            "exeSha256": sha,
+            "signature": sig,
+        });
+        let verified = verified_ota(&manifest, pair.public_key().as_ref()).unwrap();
+        assert_eq!(verified.url, proxy_url);
+        assert_eq!(verified.fallback_url, Some(github_url));
+
+        // Reject tampered URL/host or path traversal
+        manifest["otaUrl"] = json!("https://evil.example.com/mtgit-windows-x64-ota-v1.6.11.exe.gz");
+        assert!(verified_ota(&manifest, pair.public_key().as_ref()).is_none());
+        manifest["otaUrl"] = json!("https://gh-proxy.com/https://github.com/other/repo/releases/download/v1.6.11/mtgit-windows-x64-ota-v1.6.11.exe.gz");
+        assert!(verified_ota(&manifest, pair.public_key().as_ref()).is_none());
+        manifest["otaUrl"] = json!("https://gh-proxy.com/https://github.com/zxymiku/mtgit-clients/releases/download/../v1.6.11/mtgit-windows-x64-ota-v1.6.11.exe.gz");
         assert!(verified_ota(&manifest, pair.public_key().as_ref()).is_none());
     }
 
