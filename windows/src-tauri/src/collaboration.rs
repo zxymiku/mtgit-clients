@@ -34,10 +34,15 @@ impl Client {
     pub(crate) fn negotiated_builder() -> reqwest::ClientBuilder {
         reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(8))
-            .pool_idle_timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(6)
+            .tcp_nodelay(true)
             .tcp_keepalive(Duration::from_secs(20))
             .http2_adaptive_window(true)
+            .http2_keep_alive_interval(Duration::from_secs(25))
+            .http2_keep_alive_timeout(Duration::from_secs(10))
+            .http2_keep_alive_while_idle(true)
             .user_agent(concat!("MTGit/", env!("CARGO_PKG_VERSION")))
     }
 
@@ -155,6 +160,19 @@ pub(crate) fn remember_direct_connection(proxy: SocketAddr) {
     if let Ok(mut route) = UNAVAILABLE_LOCAL_PROXY.lock() {
         *route = Some((proxy, Instant::now()));
     }
+}
+
+pub(crate) fn has_unavailable_loopback_proxy(url: &str) -> bool {
+    let cached = UNAVAILABLE_LOCAL_PROXY.lock().ok().and_then(|guard| *guard);
+    let Some((proxy, observed)) = cached else {
+        return false;
+    };
+    if observed.elapsed() >= Duration::from_secs(60) {
+        return false;
+    }
+    reqwest::Url::parse(url)
+        .ok()
+        .is_some_and(|parsed| effective_loopback_proxy(&parsed) == Some(proxy))
 }
 
 #[derive(Deserialize)]
@@ -671,6 +689,16 @@ pub(crate) fn retryable_http_status(status: u16) -> bool {
     matches!(status, 408 | 502..=504 | 520..=527)
 }
 
+fn is_idempotent_desktop_git_grant(request: &reqwest::Request) -> bool {
+    request.method() == reqwest::Method::POST
+        && request
+            .url()
+            .path()
+            .strip_prefix("/api/projects/")
+            .and_then(|rest| rest.strip_suffix("/desktop-git"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) async fn request_json(
     client: &reqwest::Client,
     builder: reqwest::RequestBuilder,
@@ -685,10 +713,10 @@ pub(crate) async fn request_json(
         return request_pending_sld(request, request_name).await;
     }
     // The QR status endpoint consumes a confirmed login when serving its response.
-    let retry = (request.method() == reqwest::Method::GET
+    let safe_idempotent = (request.method() == reqwest::Method::GET
         && !request.url().path().starts_with("/api/auth/qr/status/"))
-        .then(|| request.try_clone())
-        .flatten();
+        || is_idempotent_desktop_git_grant(&request);
+    let retry = safe_idempotent.then(|| request.try_clone()).flatten();
     let quick = retry.is_some() && quick_read(request.url().path());
     let can_retry = retry.is_some();
     let deadline = quick.then(|| Instant::now() + QUICK_RESPONSE_TOTAL);
@@ -791,8 +819,9 @@ async fn send_json(
 ) -> Result<Value, ApiFailure> {
     let started = Instant::now();
     let level = if can_retry { "WARN" } else { "ERROR" };
-    let safe_read = request.method() == reqwest::Method::GET
-        && !request.url().path().starts_with("/api/auth/qr/status/");
+    let safe_read = (request.method() == reqwest::Method::GET
+        && !request.url().path().starts_with("/api/auth/qr/status/"))
+        || is_idempotent_desktop_git_grant(&request);
     let target = request.url().clone();
     let send = client.execute(request);
     let response = if let Some(header_timeout) = header_timeout {
@@ -1010,6 +1039,13 @@ fn apply_auth_success(
     Ok(())
 }
 
+fn now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 async fn authorize(
     client: &reqwest::Client,
     state: &DesktopState,
@@ -1029,19 +1065,48 @@ async fn authorize(
         .as_str()
         .ok_or_else(|| "服务器没有返回 Git 访问授权。".to_string())?
         .to_owned();
+    let writable = data["writable"].as_bool().unwrap_or(false);
+    let expires_at = data["expiresAt"]
+        .as_u64()
+        .unwrap_or_else(|| now_epoch_secs().saturating_add(7 * 3600));
     let origin = server_origin();
     let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
     if sessions.account.as_deref() != Some(&account) {
         return Err("登录状态已切换，请重试。".to_string().into());
     }
-    sessions
-        .projects
-        .insert(format!("{origin}/api/git/{id}.git"), git_token.clone());
-    Ok((git_token, data["writable"].as_bool().unwrap_or(false)))
+    sessions.projects.insert(
+        format!("{origin}/api/git/{id}.git"),
+        crate::desktop_git::ProjectGrant {
+            token: git_token.clone(),
+            expires_at,
+            writable,
+        },
+    );
+    Ok((git_token, writable))
 }
 
-pub(crate) async fn grant(state: &DesktopState, id: u64) -> Result<(String, bool), ApiError> {
+pub(crate) async fn grant_cached(
+    state: &DesktopState,
+    id: u64,
+    require_write: bool,
+) -> Result<(String, bool), ApiError> {
+    let key = format!("{}/api/git/{id}.git", server_origin());
+    let now = now_epoch_secs();
+    if let Ok(sessions) = state.sessions.lock() {
+        if let Some(grant) = sessions.projects.get(&key) {
+            if grant.expires_at > now.saturating_add(300) && (!require_write || grant.writable) {
+                return Ok((grant.token.clone(), grant.writable));
+            }
+        }
+    }
     authorize(&Client::default().0, state, id).await
+}
+
+pub(crate) fn invalidate_project_grant(state: &DesktopState, id: u64) {
+    let key = format!("{}/api/git/{id}.git", server_origin());
+    if let Ok(mut sessions) = state.sessions.lock() {
+        sessions.projects.remove(&key);
+    }
 }
 
 fn infer_mime(file_path: &Path) -> &'static str {

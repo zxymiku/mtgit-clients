@@ -2040,7 +2040,7 @@ dependencies = [
 
 [[package]]
 name = "mtgit-windows-client"
-version = "1.6.9"
+version = "1.6.10"
 dependencies = [
  "base64 0.22.1",
  "flate2",

@@ -86,9 +86,16 @@ impl Default for DesktopState {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectGrant {
+    pub(crate) token: String,
+    pub(crate) expires_at: u64,
+    pub(crate) writable: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Sessions {
-    pub(crate) projects: HashMap<String, String>,
+    pub(crate) projects: HashMap<String, ProjectGrant>,
     pub(crate) account: Option<String>,
     pub(crate) remember_me: bool,
     pub(crate) user: Option<CachedUser>,
@@ -1621,10 +1628,46 @@ fn text_hunks(cwd: &Path, file: &str) -> Result<(String, Vec<String>), String> {
     Ok((header.to_owned(), hunks))
 }
 
+fn git_network_config_pairs(
+    remote: &str,
+    token: &str,
+    force_http1: bool,
+    bypass_proxy: bool,
+) -> Vec<(String, String)> {
+    let mut pairs = vec![
+        (
+            format!("http.{remote}.extraHeader"),
+            format!("Authorization: Bearer {token}"),
+        ),
+        (format!("http.{remote}.followRedirects"), "false".into()),
+        ("http.postBuffer".into(), "52428800".into()),
+        ("http.lowSpeedLimit".into(), "1024".into()),
+        ("http.lowSpeedTime".into(), "45".into()),
+        ("lfs.url".into(), format!("{remote}/info/lfs")),
+        ("lfs.locksverify".into(), "false".into()),
+        ("lfs.concurrenttransfers".into(), "4".into()),
+        ("lfs.activitytimeout".into(), "45".into()),
+        ("lfs.dialtimeout".into(), "15".into()),
+        ("lfs.tlstimeout".into(), "15".into()),
+        ("lfs.keepalive".into(), "60".into()),
+        ("lfs.transfer.maxretries".into(), "4".into()),
+        ("lfs.transfer.maxretrydelay".into(), "5".into()),
+        ("lfs.tustransfers".into(), "false".into()),
+    ];
+    if force_http1 {
+        pairs.push(("http.version".into(), "HTTP/1.1".into()));
+    }
+    if bypass_proxy {
+        pairs.push((format!("http.{remote}.proxy"), String::new()));
+    }
+    pairs
+}
+
 fn configure_network(
     command: &mut Command,
     remote: &str,
     token: Option<&str>,
+    force_http1: bool,
 ) -> Result<(), String> {
     let Some(token) = token else {
         if extract_mtgit_project_id(remote).is_some() {
@@ -1632,20 +1675,70 @@ fn configure_network(
         }
         return Ok(());
     };
-    command
-        .env("GIT_CONFIG_COUNT", "4")
-        .env("GIT_CONFIG_KEY_0", format!("http.{remote}.extraHeader"))
-        .env(
-            "GIT_CONFIG_VALUE_0",
-            format!("Authorization: Bearer {token}"),
-        )
-        .env("GIT_CONFIG_KEY_1", format!("http.{remote}.followRedirects"))
-        .env("GIT_CONFIG_VALUE_1", "false")
-        .env("GIT_CONFIG_KEY_2", "lfs.url")
-        .env("GIT_CONFIG_VALUE_2", format!("{remote}/info/lfs"))
-        .env("GIT_CONFIG_KEY_3", "lfs.locksverify")
-        .env("GIT_CONFIG_VALUE_3", "false");
+    let bypass_proxy = crate::collaboration::has_unavailable_loopback_proxy(remote);
+    let pairs = git_network_config_pairs(remote, token, force_http1, bypass_proxy);
+    command.env("GIT_CONFIG_COUNT", pairs.len().to_string());
+    for (idx, (key, val)) in pairs.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{idx}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{idx}"), val);
+    }
+    if bypass_proxy {
+        command.env("NO_PROXY", "*");
+    }
     Ok(())
+}
+
+fn is_http2_git_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("http/2")
+        || lower.contains("http2")
+        || lower.contains("curl 92")
+        || lower.contains("rst_stream")
+}
+
+fn is_transient_git_network_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("non-fast-forward")
+        || lower.contains("fetch first")
+        || lower.contains("[rejected]")
+        || lower.contains("403")
+        || lower.contains("507")
+        || err.contains("配额")
+    {
+        return false;
+    }
+    [
+        "lfs: client error",
+        "http/2 stream",
+        "http2",
+        "curl 92",
+        "recv failure",
+        "connection reset",
+        "failed to connect",
+        "timed out",
+        "timeout",
+        "the remote end hung up unexpectedly",
+        "rpc failed",
+        "early eof",
+        "empty reply from server",
+        "could not resolve host",
+        "ssl",
+        "tls",
+        "502",
+        "503",
+        "504",
+        "520",
+        "521",
+        "522",
+        "523",
+        "524",
+        "525",
+        "526",
+        "527",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn apply_deterministic_repo_config(cwd: &Path, remote: Option<&str>, enable_lfs: bool) {
@@ -1691,7 +1784,7 @@ fn detect_remote_default_branch(cwd: &Path, remote: &str, token: Option<&str>) -
     let Ok(mut cmd) = git_command(cwd) else {
         return "main".into();
     };
-    if configure_network(&mut cmd, remote, token).is_err() {
+    if configure_network(&mut cmd, remote, token, false).is_err() {
         return "main".into();
     }
     cmd.args(["ls-remote", "--symref", remote, "HEAD"]);
@@ -1935,7 +2028,7 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
             .map_err(|e| e.to_string())?
             .projects
             .get(&remote)
-            .cloned();
+            .map(|grant| grant.token.clone());
         let has_lfs = output(cwd, &["lfs", "version"]).is_ok();
         if is_mtgit && token.is_some() && !has_lfs {
             return Err("请先安装带 Git LFS 组件的 Git for Windows。".into());
@@ -1955,7 +2048,7 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
             output(&destination, &["remote", "add", "origin", &remote])?;
 
             let mut fetch_cmd = git_command(&destination)?;
-            configure_network(&mut fetch_cmd, &remote, token.as_deref())?;
+            configure_network(&mut fetch_cmd, &remote, token.as_deref(), false)?;
             run(fetch_cmd.args(["fetch", "origin"]), None, false)?;
 
             let remote_ref = format!("refs/remotes/origin/{branch}");
@@ -1978,7 +2071,7 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
         }
 
         let mut command = git_command(cwd)?;
-        configure_network(&mut command, &remote, token.as_deref())?;
+        configure_network(&mut command, &remote, token.as_deref(), false)?;
         // Enforce deterministic line-ending & filemode flags BEFORE clone writes checkout tree
         command.args([
             "-c",
@@ -2014,7 +2107,7 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
         apply_deterministic_repo_config(&destination, Some(&remote), is_mtgit || has_lfs);
         if is_mtgit && has_lfs && token.is_some() {
             if let Ok(mut pull_lfs) = git_command(&destination) {
-                if configure_network(&mut pull_lfs, &remote, token.as_deref()).is_ok() {
+                if configure_network(&mut pull_lfs, &remote, token.as_deref(), false).is_ok() {
                     let _ = run(pull_lfs.args(["lfs", "pull", "origin"]), None, false);
                 }
             }
@@ -2505,21 +2598,10 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
                 return Err("请为 origin 配置唯一远程项目地址。".into());
             }
             validate_remote(remote)?;
-            let token = match extract_mtgit_project_id(remote) {
-                Some(id) => Some(
-                    tauri::async_runtime::block_on(crate::collaboration::grant(state, id))
-                        .map_err(|error| error.message)?
-                        .0,
-                ),
-                None => None,
-            };
-            let mut command = git_command(&cwd)?;
-            configure_network(&mut command, remote, token.as_deref())?;
+            let mtgit_project_id = extract_mtgit_project_id(remote);
             let branch = output(&cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
-            match request {
-                GitRequest::Fetch { .. } => {
-                    command.args(["fetch", "--", "origin"]);
-                }
+            let git_args: Vec<String> = match request {
+                GitRequest::Fetch { .. } => vec!["fetch".into(), "--".into(), "origin".into()],
                 GitRequest::Pull { .. } => {
                     let branch = branch?;
                     let merge = output(
@@ -2543,7 +2625,13 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
                     {
                         return Err("当前分支需要跟踪 origin 上的远端分支。".into());
                     }
-                    command.args(["pull", "--ff-only", "--", "origin", merge.trim()]);
+                    vec![
+                        "pull".into(),
+                        "--ff-only".into(),
+                        "--".into(),
+                        "origin".into(),
+                        merge.trim().to_string(),
+                    ]
                 }
                 GitRequest::Push { publish, .. } => {
                     let branch = branch?;
@@ -2574,24 +2662,83 @@ fn execute(state: &DesktopState, request: GitRequest) -> Result<serde_json::Valu
                         }
                         merge.trim().to_string()
                     };
-                    command.arg("push");
+                    let mut args = vec!["push".into()];
                     if publish {
-                        command.arg("--set-upstream");
+                        args.push("--set-upstream".into());
                     }
-                    command.args(["--", "origin", &format!("{reference}:{destination}")]);
+                    args.push("--".into());
+                    args.push("origin".into());
+                    args.push(format!("{reference}:{destination}"));
+                    args
                 }
                 _ => unreachable!(),
-            }
-            let result = run(&mut command, None, false).map_err(|error| {
-                if token.is_some()
-                    && (error.contains("401")
-                        || error.contains("Authentication failed")
-                        || error.contains("could not read Username"))
-                {
-                    return "Git 授权已失效，请重新登录 MTGit。".to_string();
+            };
+
+            let mut force_http1 = false;
+            let mut refreshed_auth = false;
+            let mut result = Err("Git 网络请求失败，请重试。".to_string());
+            for attempt in 0..3 {
+                let token = match mtgit_project_id {
+                    Some(id) => Some(
+                        tauri::async_runtime::block_on(crate::collaboration::grant_cached(
+                            state,
+                            id,
+                            pushing,
+                        ))
+                        .map_err(|error| error.message)?
+                        .0,
+                    ),
+                    None => None,
+                };
+                let mut command = git_command(&cwd)?;
+                configure_network(&mut command, remote, token.as_deref(), force_http1)?;
+                command.args(&git_args);
+                match run(&mut command, None, false) {
+                    Ok(bytes) => {
+                        result = Ok(bytes);
+                        break;
+                    }
+                    Err(err) => {
+                        if token.is_some()
+                            && (err.contains("401")
+                                || err.contains("Authentication failed")
+                                || err.contains("could not read Username"))
+                        {
+                            if !refreshed_auth {
+                                if let Some(id) = mtgit_project_id {
+                                    refreshed_auth = true;
+                                    crate::collaboration::invalidate_project_grant(state, id);
+                                    continue;
+                                }
+                            }
+                            result = Err("Git 授权已失效，请重新登录 MTGit。".to_string());
+                            break;
+                        }
+                        if attempt < 2 && is_transient_git_network_error(&err) {
+                            if is_http2_git_error(&err) {
+                                force_http1 = true;
+                            }
+                            crate::devlog::log_event(
+                                "WARN",
+                                "git",
+                                format!(
+                                    "Git 网络请求重试 (attempt={}, http1={force_http1})",
+                                    attempt + 2
+                                ),
+                                err.chars().take(240).collect::<String>(),
+                                None,
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                1500 * (attempt as u64 + 1),
+                            ));
+                            continue;
+                        }
+                        result = Err(err);
+                        break;
+                    }
                 }
-                error
-            })?;
+            }
+            let result = result?;
             if matches!(request, GitRequest::Pull { .. }) {
                 state.invalidate_repo_caches(&cwd);
                 let _ = get_head_entries(Some(state), &cwd, None);
@@ -3040,5 +3187,26 @@ mod tests {
         let changes = st_edited["changes"].as_array().unwrap();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0]["path"].as_str(), Some(path_a));
+    }
+
+    #[test]
+    fn git_network_tuning_and_transient_error_classification() {
+        let remote = "https://mtgit.zxymiku.top/api/git/50.git";
+        let pairs = git_network_config_pairs(remote, "tok_abc", false, false);
+        assert!(pairs.iter().any(|(k, v)| k == "http.postBuffer" && v == "52428800"));
+        assert!(pairs.iter().any(|(k, v)| k == "lfs.concurrenttransfers" && v == "4"));
+        assert!(pairs.iter().any(|(k, v)| k == "lfs.transfer.maxretries" && v == "4"));
+        assert!(pairs.iter().any(|(k, v)| k == "lfs.tustransfers" && v == "false"));
+        assert!(!pairs.iter().any(|(k, _)| k == "http.version"));
+
+        let fallback = git_network_config_pairs(remote, "tok_abc", true, true);
+        assert!(fallback.iter().any(|(k, v)| k == "http.version" && v == "HTTP/1.1"));
+        assert!(fallback.iter().any(|(k, v)| k == &format!("http.{remote}.proxy") && v.is_empty()));
+
+        assert!(is_transient_git_network_error("LFS: Client error: https://mtgit.zxymiku.top/api/git/50.git/info/lfs/objects/abc/123"));
+        assert!(is_transient_git_network_error("fatal: unable to access '...': HTTP/2 stream 1 was not closed cleanly: CANCEL (err 8)"));
+        assert!(is_http2_git_error("HTTP/2 stream 1 was not closed cleanly: RST_STREAM"));
+        assert!(!is_transient_git_network_error("! [rejected] main -> main (non-fast-forward)"));
+        assert!(!is_transient_git_network_error("remote: HTTP 507 该操作会超过项目存储配额"));
     }
 }

@@ -209,59 +209,69 @@ pub fn start_or_update_listener(app: AppHandle, account_token: Option<String>) {
                 continue;
             };
             let connect = Client::for_url(&stream, json_url).get(json_url).bearer_auth(ntfy_tok).send();
-            if let Ok(Ok(mut stream_resp)) = tokio::time::timeout(Duration::from_secs(10), connect).await {
-                if stream_resp.status().is_success() {
-                    state.live_generation.fetch_max(gen, Ordering::SeqCst);
-                    let mut buf: Vec<u8> = Vec::new();
-                    while state.generation.load(Ordering::SeqCst) == gen {
-                        match tokio::time::timeout(Duration::from_secs(75), stream_resp.chunk()).await {
-                            Ok(Ok(Some(chunk))) => {
-                                if state.generation.load(Ordering::SeqCst) != gen {
-                                    break;
-                                }
-                                reconnect_delay = 5;
-                                buf.extend_from_slice(&chunk);
-                                while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
-                                    let line_bytes: Vec<u8> = buf.drain(..=nl).collect();
-                                    let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
-                                    if line.is_empty() {
-                                        continue;
+            match tokio::time::timeout(Duration::from_secs(10), connect).await {
+                Ok(Ok(mut stream_resp)) => {
+                    if stream_resp.status().is_success() {
+                        state.live_generation.fetch_max(gen, Ordering::SeqCst);
+                        let mut buf: Vec<u8> = Vec::new();
+                        while state.generation.load(Ordering::SeqCst) == gen {
+                            match tokio::time::timeout(Duration::from_secs(75), stream_resp.chunk()).await {
+                                Ok(Ok(Some(chunk))) => {
+                                    if state.generation.load(Ordering::SeqCst) != gen {
+                                        break;
                                     }
-                                    if let Ok(ev) = serde_json::from_str::<Value>(&line) {
-                                        if ev["event"].as_str() == Some("message") {
-                                            let nid = ev["id"].as_str().unwrap_or("").to_string();
-                                            let key = if nid.is_empty() {
-                                                format!("ntfy:{}", line)
-                                            } else {
-                                                format!("ntfy:{nid}")
-                                            };
-                                            let state_ref = app_stream.state::<NotifierState>();
-                                            if record_seen_key(&state_ref, key) {
-                                                let item = PopupNotification {
-                                                    id: if nid.is_empty() {
-                                                        format!("ntfy_{}", std::time::UNIX_EPOCH.elapsed().map(|d| d.as_millis()).unwrap_or(0))
-                                                    } else {
-                                                        format!("ntfy_{nid}")
-                                                    },
-                                                    title: ev["title"].as_str().unwrap_or("MTGit 协同提醒").to_string(),
-                                                    body: ev["message"].as_str().unwrap_or("").to_string(),
-                                                    priority: ev["priority"].as_u64().unwrap_or(3) as u8,
-                                                    link_url: clean_link_url(ev["click"].as_str().unwrap_or("/")),
-                                                    created_at: "刚刚".to_string(),
+                                    reconnect_delay = 5;
+                                    buf.extend_from_slice(&chunk);
+                                    while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                                        let line_bytes: Vec<u8> = buf.drain(..=nl).collect();
+                                        let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+                                        if line.is_empty() {
+                                            continue;
+                                        }
+                                        if let Ok(ev) = serde_json::from_str::<Value>(&line) {
+                                            if ev["event"].as_str() == Some("message") {
+                                                let nid = ev["id"].as_str().unwrap_or("").to_string();
+                                                let key = if nid.is_empty() {
+                                                    format!("ntfy:{}", line)
+                                                } else {
+                                                    format!("ntfy:{nid}")
                                                 };
-                                                present_desktop_notification(&app_stream, item);
+                                                let state_ref = app_stream.state::<NotifierState>();
+                                                if record_seen_key(&state_ref, key) {
+                                                    let item = PopupNotification {
+                                                        id: if nid.is_empty() {
+                                                            format!("ntfy_{}", std::time::UNIX_EPOCH.elapsed().map(|d| d.as_millis()).unwrap_or(0))
+                                                        } else {
+                                                            format!("ntfy_{nid}")
+                                                        },
+                                                        title: ev["title"].as_str().unwrap_or("MTGit 协同提醒").to_string(),
+                                                        body: ev["message"].as_str().unwrap_or("").to_string(),
+                                                        priority: ev["priority"].as_u64().unwrap_or(3) as u8,
+                                                        link_url: clean_link_url(ev["click"].as_str().unwrap_or("/")),
+                                                        created_at: "刚刚".to_string(),
+                                                    };
+                                                    present_desktop_notification(&app_stream, item);
+                                                }
                                             }
                                         }
                                     }
                                 }
+                                _ => break,
                             }
-                            _ => break,
+                        }
+                        let _ = state.live_generation.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    } else if matches!(stream_resp.status().as_u16(), 401 | 403) {
+                        credentials = None;
+                    }
+                }
+                Ok(Err(err)) => {
+                    if let Ok(parsed) = reqwest::Url::parse(json_url) {
+                        if let Some(proxy) = crate::collaboration::refused_local_proxy(&parsed, &err) {
+                            crate::collaboration::remember_direct_connection(proxy);
                         }
                     }
-                    let _ = state.live_generation.compare_exchange(gen, 0, Ordering::SeqCst, Ordering::SeqCst);
-                } else if matches!(stream_resp.status().as_u16(), 401 | 403) {
-                    credentials = None;
                 }
+                Err(_) => {}
             }
             if app_stream.state::<NotifierState>().generation.load(Ordering::SeqCst) != gen {
                 break;

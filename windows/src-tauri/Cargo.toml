@@ -1,6 +1,6 @@
 [package]
 name = "mtgit-windows-client"
-version = "1.6.9"
+version = "1.6.10"
 description = "MTGit 机械设计协同系统 Windows 桌面工作台"
 authors = ["MTGit Team"]
 edition = "2021"
